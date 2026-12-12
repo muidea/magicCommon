@@ -567,10 +567,17 @@ func (s *hubImpl) isReentrantLaneExecution(ev Event, laneKey string) bool {
 }
 
 func (s *hubImpl) getOrCreateLaneActionChannel(laneKey string) *laneActionChannel {
+	s.laneKey2ChannelLock.RLock()
+	channelVal, channelOK := s.laneKey2ActionChannel[laneKey]
+	s.laneKey2ChannelLock.RUnlock()
+	if channelOK {
+		return channelVal
+	}
+
 	s.laneKey2ChannelLock.Lock()
 	defer s.laneKey2ChannelLock.Unlock()
 
-	channelVal, channelOK := s.laneKey2ActionChannel[laneKey]
+	channelVal, channelOK = s.laneKey2ActionChannel[laneKey]
 	if channelOK {
 		return channelVal
 	}
