@@ -1296,3 +1296,109 @@ func TestMixedScenario(t *testing.T) {
 		}
 	}
 }
+
+func TestLaneEnqueueFastPathTimeoutAndCancel(t *testing.T) {
+	ch := newLaneActionChannel("test-lane", 1)
+	defer ch.close()
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := ch.enqueueContext(canceledCtx, &postData{}, 50*time.Millisecond); got != laneEnqueueCanceled {
+		t.Fatalf("canceled enqueue got %v, want %v", got, laneEnqueueCanceled)
+	}
+
+	if got := ch.enqueueContext(context.Background(), &postData{}, 50*time.Millisecond); got != laneEnqueueOK {
+		t.Fatalf("first enqueue got %v, want %v", got, laneEnqueueOK)
+	}
+
+	if got := ch.enqueueContext(context.Background(), &postData{}, 15*time.Millisecond); got != laneEnqueueTimeout {
+		t.Fatalf("full lane enqueue got %v, want %v", got, laneEnqueueTimeout)
+	}
+
+	ctx, cancelWait := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancelWait()
+	if got := ch.enqueueContext(ctx, &postData{}, time.Second); got != laneEnqueueCanceled {
+		t.Fatalf("full lane canceled enqueue got %v, want %v", got, laneEnqueueCanceled)
+	}
+}
+
+func TestHubConcurrentSendPostSubscribeAndTerminate(t *testing.T) {
+	hub := NewHubWithOptions(4, WithPerLaneChanSize(8), WithLaneIdleTimeout(20*time.Millisecond))
+	obsA := newSequenceObserver("race-obs-a")
+	obsB := newSequenceObserver("race-obs-b")
+	if err := hub.Subscribe("/race/ev", obsA); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 6; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				ev := NewEvent("/race/ev", fmt.Sprintf("src-%d", id), "*", NewValues(), nil)
+				ev.BindLaneKey(fmt.Sprintf("lane-%d", i%3))
+				if i%2 == 0 {
+					_ = hub.Send(ev)
+				} else {
+					hub.Post(ev)
+				}
+			}
+		}(g)
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 10; i++ {
+			_ = hub.Subscribe("/race/ev", obsB)
+			_ = hub.Unsubscribe("/race/ev", obsB)
+		}
+	}()
+
+	wg.Wait()
+	if !waitForLaneCount(hub.(*hubImpl), 0, 2*time.Second) {
+		t.Fatal("lanes did not retire promptly after concurrent workload")
+	}
+	hub.Terminate(context.Background())
+}
+
+func TestHubSustainedFullLaneShortIdleTimeoutDoesNotStall(t *testing.T) {
+	hub := NewHubWithOptions(2, WithPerLaneChanSize(1), WithLaneIdleTimeout(2*time.Millisecond))
+	defer hub.Terminate(context.Background())
+
+	obs := NewSimpleObserver("sustained-obs", hub)
+	if err := obs.Subscribe("/sustained/ev", func(_ Event, re Result) {
+		time.Sleep(time.Millisecond)
+		re.Set("ok", nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan *cd.Error, 8*25)
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 25; i++ {
+				ev := NewEvent("/sustained/ev", fmt.Sprintf("src-%d", id), obs.ID(), NewValues(), nil)
+				ev.BindLaneKey("hot-lane")
+				res := hub.Send(ev)
+				if res == nil {
+					errs <- cd.NewError(cd.Unexpected, "nil result")
+					return
+				}
+				if res.Error() != nil {
+					errs <- res.Error()
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("unexpected error under sustained short-idle load: %v", err)
+	}
+}

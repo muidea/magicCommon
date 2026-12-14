@@ -399,18 +399,19 @@ func (s *laneActionChannel) run(hubPtr *hubImpl) {
 				return
 			}
 			s.touch()
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			timer.Reset(hubPtr.laneIdleTimeout)
 		case <-timer.C:
 			if s.retireIfIdle(hubPtr) {
 				return
 			}
-			timer.Reset(hubPtr.laneIdleTimeout)
+			remaining := hubPtr.laneIdleTimeout - time.Since(time.Unix(0, s.lastActive.Load()))
+			minDelay := min(time.Millisecond, hubPtr.laneIdleTimeout)
+			if remaining < minDelay {
+				remaining = minDelay
+			}
+			if remaining > hubPtr.laneIdleTimeout {
+				remaining = hubPtr.laneIdleTimeout
+			}
+			timer.Reset(remaining)
 		}
 	}
 }
@@ -469,12 +470,30 @@ func (s *laneActionChannel) touch() {
 }
 
 func (s *laneActionChannel) enqueueContext(ctx context.Context, actionData action, timeout time.Duration) laneEnqueueResult {
+	if ctx.Err() != nil {
+		return laneEnqueueCanceled
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+
+	if ctx.Err() != nil {
+		return laneEnqueueCanceled
+	}
 
 	if s.closed {
 		return laneEnqueueClosed
 	}
+
+	select {
+	case s.ch <- actionData:
+		s.touch()
+		return laneEnqueueOK
+	default:
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 
 	select {
 	case <-ctx.Done():
@@ -482,13 +501,18 @@ func (s *laneActionChannel) enqueueContext(ctx context.Context, actionData actio
 	case s.ch <- actionData:
 		s.touch()
 		return laneEnqueueOK
-	case <-time.After(timeout):
+	case <-timer.C:
 		return laneEnqueueTimeout
 	}
 }
 
 func (s *laneActionChannel) retireIfIdle(hubPtr *hubImpl) bool {
-	s.mu.Lock()
+	if len(s.ch) > 0 || time.Since(time.Unix(0, s.lastActive.Load())) < hubPtr.laneIdleTimeout {
+		return false
+	}
+	if !s.mu.TryLock() {
+		return false
+	}
 	defer s.mu.Unlock()
 
 	if s.closed {
@@ -1016,6 +1040,9 @@ func matchCacheKey(eventID, destination string) string {
 	return eventID + "\x00" + destination
 }
 
+// getCachedObservers returns the cached immutable ObserverList directly.
+// Callers must treat the returned slice as read-only; setCachedObservers stores
+// an independent copy and invalidateMatchCache replaces/clears the map.
 func (s *hubImpl) getCachedObservers(cacheKey string) (ObserverList, bool) {
 	s.eventMatchCacheLock.RLock()
 	defer s.eventMatchCacheLock.RUnlock()
@@ -1025,9 +1052,7 @@ func (s *hubImpl) getCachedObservers(cacheKey string) (ObserverList, bool) {
 		return nil, false
 	}
 
-	result := make(ObserverList, len(cached))
-	copy(result, cached)
-	return result, true
+	return cached, true
 }
 
 func (s *hubImpl) setCachedObservers(cacheKey string, observers ObserverList) {
