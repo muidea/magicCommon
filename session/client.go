@@ -100,17 +100,26 @@ func (c *defaultHeaderContext) GetAll() url.Values {
 }
 
 func NewBaseClient(serverUrl string) BaseClient {
-	return BaseClient{serverURL: serverUrl, transport: newClientTransport(fnet.NewDNSCacheHttpClient())}
+	return NewBaseClientWithHTTPClient(serverUrl, nil)
+}
+
+func NewBaseClientWithHTTPClient(serverUrl string, httpClient *http.Client) BaseClient {
+	ownsClient := httpClient == nil
+	if ownsClient {
+		httpClient = fnet.NewDNSCacheHttpClient()
+	}
+	return BaseClient{serverURL: serverUrl, transport: newClientTransport(httpClient, ownsClient)}
 }
 
 // Keep the atomic behind a pointer: BaseClient is embedded and copied by SDKs.
 // Explicit Clone snapshots the handle into a separate release lifecycle.
 type clientTransport struct {
-	client atomic.Pointer[http.Client]
+	client     atomic.Pointer[http.Client]
+	ownsClient bool
 }
 
-func newClientTransport(client *http.Client) *clientTransport {
-	transport := &clientTransport{}
+func newClientTransport(client *http.Client, ownsClient bool) *clientTransport {
+	transport := &clientTransport{ownsClient: ownsClient}
 	transport.client.Store(client)
 	return transport
 }
@@ -152,7 +161,7 @@ func (s *BaseClient) GetHTTPClient() *http.Client {
 
 func (s *BaseClient) Clone() BaseClient {
 	clone := *s
-	clone.transport = newClientTransport(s.GetHTTPClient())
+	clone.transport = newClientTransport(s.GetHTTPClient(), false)
 	clone.headerContext = cloneContext(s.headerContext)
 	return clone
 }
@@ -244,7 +253,7 @@ func IsBearerAuthorization(authorization string) bool {
 
 func (s *BaseClient) Release() {
 	if s.transport != nil {
-		if client := s.transport.client.Swap(nil); client != nil {
+		if client := s.transport.client.Swap(nil); client != nil && s.transport.ownsClient {
 			client.CloseIdleConnections()
 		}
 	}
