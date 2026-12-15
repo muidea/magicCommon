@@ -32,8 +32,8 @@ func TestNewDNSCacheHttpClientDoesNotMutateDefaultTransport(t *testing.T) {
 	if clientTransport.DialContext == nil {
 		t.Fatalf("expected cloned transport to install custom DialContext")
 	}
-	if clientTransport.MaxIdleConns != 256 || clientTransport.MaxIdleConnsPerHost != 64 {
-		t.Fatalf("expected pool sizes MaxIdleConns=256, MaxIdleConnsPerHost=64, got %d, %d",
+	if clientTransport.MaxIdleConns != 512 || clientTransport.MaxIdleConnsPerHost != 256 {
+		t.Fatalf("expected pool sizes MaxIdleConns=512, MaxIdleConnsPerHost=256, got %d, %d",
 			clientTransport.MaxIdleConns, clientTransport.MaxIdleConnsPerHost)
 	}
 }

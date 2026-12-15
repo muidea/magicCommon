@@ -7,8 +7,22 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
+
+const defaultTrustedProxyDNSCacheTTL = 5 * time.Second
+
+type trustedProxyDNSCacheEntry struct {
+	addrs     []netip.Addr
+	expiresAt time.Time
+}
+
+type trustedProxyDNSFlight struct {
+	done  chan struct{}
+	addrs []netip.Addr
+}
 
 // HTTPSource preserves the transport peer separately from the resolved caller.
 // Kind is direct, trusted-proxy, or invalid-forwarded (peer fallback).
@@ -22,16 +36,27 @@ type httpSourceKey struct{}
 
 // HTTPSourceResolver trusts only explicitly configured prefixes or DNS peers.
 // DNS names must belong to an operator-controlled service discovery namespace.
-// Addresses are resolved for each request so replacement proxies do not leave
-// stale IP grants behind. Resolution failure never grants trust.
+// Resolved proxy IPs are cached behind a short bounded TTL with shared in-flight
+// coalescing so replacement proxies take effect quickly while preventing
+// per-request DNS lookup storms; any resolution failure clears the cache and
+// never leaves stale trust behind.
 type HTTPSourceResolver struct {
 	prefixes []netip.Prefix
 	hosts    []string
 	lookup   func(context.Context, string, string) ([]netip.Addr, error)
+	dnsCache atomic.Pointer[trustedProxyDNSCacheEntry]
+	lookupMu sync.Mutex
+	inFlight *trustedProxyDNSFlight
+	cacheTTL time.Duration
+	now      func() time.Time
 }
 
 func NewHTTPSourceResolver(cidrs, hosts string) (*HTTPSourceResolver, error) {
-	r := &HTTPSourceResolver{lookup: net.DefaultResolver.LookupNetIP}
+	r := &HTTPSourceResolver{
+		lookup:   net.DefaultResolver.LookupNetIP,
+		cacheTTL: defaultTrustedProxyDNSCacheTTL,
+		now:      time.Now,
+	}
 	for _, value := range strings.Split(cidrs, ",") {
 		if value = strings.TrimSpace(value); value != "" {
 			prefix, err := netip.ParsePrefix(value)
@@ -83,6 +108,96 @@ func directHTTPSource(req *http.Request) HTTPSource {
 	return source
 }
 
+func (r *HTTPSourceResolver) currentTime() time.Time {
+	if r != nil && r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
+func (r *HTTPSourceResolver) ttl() time.Duration {
+	if r != nil && r.cacheTTL > 0 {
+		return r.cacheTTL
+	}
+	return defaultTrustedProxyDNSCacheTTL
+}
+
+func (r *HTTPSourceResolver) resolveTrustedHostIPs(ctx context.Context) []netip.Addr {
+	if r == nil || len(r.hosts) == 0 || r.lookup == nil {
+		return nil
+	}
+	ttl := r.ttl()
+	if snap := r.dnsCache.Load(); snap != nil && r.currentTime().Before(snap.expiresAt) {
+		return snap.addrs
+	}
+
+	r.lookupMu.Lock()
+	if snap := r.dnsCache.Load(); snap != nil && r.currentTime().Before(snap.expiresAt) {
+		r.lookupMu.Unlock()
+		return snap.addrs
+	}
+	flight := r.inFlight
+	if flight == nil {
+		flight = &trustedProxyDNSFlight{done: make(chan struct{})}
+		r.inFlight = flight
+		r.lookupMu.Unlock()
+
+		baseCtx := context.Background()
+		if ctx != nil {
+			baseCtx = context.WithoutCancel(ctx)
+		}
+		go func(f *trustedProxyDNSFlight) {
+			defer func() {
+				r.lookupMu.Lock()
+				if r.inFlight == f {
+					r.inFlight = nil
+				}
+				r.lookupMu.Unlock()
+				close(f.done)
+			}()
+
+			lookupCtx, cancel := context.WithTimeout(baseCtx, 500*time.Millisecond)
+			defer cancel()
+
+			var resolved []netip.Addr
+			anyErr := false
+			for _, host := range r.hosts {
+				addresses, err := r.lookup(lookupCtx, "ip", host)
+				if err != nil {
+					anyErr = true
+					continue
+				}
+				for _, address := range addresses {
+					resolved = append(resolved, address.Unmap())
+				}
+			}
+			if anyErr {
+				// Fail-closed: never cache partial or failed lookups and never keep stale IPs.
+				r.dnsCache.Store(nil)
+			} else {
+				r.dnsCache.Store(&trustedProxyDNSCacheEntry{
+					addrs:     resolved,
+					expiresAt: r.currentTime().Add(ttl),
+				})
+			}
+			f.addrs = resolved
+		}(flight)
+	} else {
+		r.lookupMu.Unlock()
+	}
+
+	if ctx != nil {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-flight.done:
+			return flight.addrs
+		}
+	}
+	<-flight.done
+	return flight.addrs
+}
+
 func (r *HTTPSourceResolver) Resolve(req *http.Request) HTTPSource {
 	source := directHTTPSource(req)
 	if r == nil || source.Address == "" {
@@ -93,7 +208,7 @@ func (r *HTTPSourceResolver) Resolve(req *http.Request) HTTPSource {
 		return source
 	}
 	peer := netip.MustParseAddr(source.Address)
-	// Resolve names lazily, at most once per request, under one bounded budget.
+	// Resolve names lazily, at most once per request, via short-TTL coalesced cache.
 	var resolved []netip.Addr
 	lookedUp := false
 	trusted := func(ip netip.Addr) bool {
@@ -104,17 +219,10 @@ func (r *HTTPSourceResolver) Resolve(req *http.Request) HTTPSource {
 		}
 		if !lookedUp {
 			lookedUp = true
-			ctx, cancel := context.WithTimeout(req.Context(), 500*time.Millisecond)
-			defer cancel()
-			for _, host := range r.hosts {
-				addresses, err := r.lookup(ctx, "ip", host)
-				if err == nil {
-					resolved = append(resolved, addresses...)
-				}
-			}
+			resolved = r.resolveTrustedHostIPs(req.Context())
 		}
 		for _, address := range resolved {
-			if address.Unmap() == ip {
+			if address == ip {
 				return true
 			}
 		}
@@ -123,9 +231,23 @@ func (r *HTTPSourceResolver) Resolve(req *http.Request) HTTPSource {
 	if !trusted(peer) {
 		return source
 	}
+	invalid := func() HTTPSource { source.Kind = "invalid-forwarded"; return source }
+	if len(values) == 1 && strings.IndexByte(values[0], ',') < 0 {
+		raw := values[0]
+		if len(raw) > 4096 {
+			return invalid()
+		}
+		ip, err := netip.ParseAddr(strings.TrimSpace(raw))
+		if err != nil || ip.Zone() != "" {
+			return invalid()
+		}
+		unmapped := ip.Unmap()
+		source.Address = unmapped.String()
+		source.Kind = "trusted-proxy"
+		return source
+	}
 	chain := strings.Join(values, ",")
 	parts := strings.Split(chain, ",")
-	invalid := func() HTTPSource { source.Kind = "invalid-forwarded"; return source }
 	if len(chain) > 4096 || len(parts) > 32 {
 		return invalid()
 	}

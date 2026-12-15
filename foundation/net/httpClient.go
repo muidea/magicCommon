@@ -70,8 +70,8 @@ func NewDNSCacheHttpClient() *http.Client {
 
 	transport := baseTransport.Clone()
 	transport.DialContext = dialContext
-	transport.MaxIdleConns = 256
-	transport.MaxIdleConnsPerHost = 64
+	transport.MaxIdleConns = 512
+	transport.MaxIdleConnsPerHost = 256
 	transport.ResponseHeaderTimeout = defaultHTTPResponseHeaderTimeout
 	transport.TLSHandshakeTimeout = defaultHTTPTLSHandshakeTimeout
 	transport.ExpectContinueTimeout = defaultHTTPExpectContinueTimeout

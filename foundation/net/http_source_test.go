@@ -7,7 +7,10 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestHTTPSourceTrustBoundary(t *testing.T) {
@@ -45,6 +48,8 @@ func TestHTTPSourceDNSReplacementAndFailureDoNotLeaveStaleTrust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	curTime := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	r.now = func() time.Time { return curTime }
 	current := "192.0.2.1"
 	r.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
 		if current == "" {
@@ -59,11 +64,120 @@ func TestHTTPSourceDNSReplacementAndFailureDoNotLeaveStaleTrust(t *testing.T) {
 		t.Fatal("current proxy not trusted")
 	}
 	for _, replacement := range []string{"192.0.2.2", ""} {
+		curTime = curTime.Add(r.cacheTTL + time.Second)
 		current = replacement
 		if r.Resolve(req).Address != "192.0.2.1" {
 			t.Fatal("stale or failed DNS granted trust")
 		}
 	}
+}
+
+func TestHTTPSourceDNSCacheCoalescingAndFailureNeverCachesStale(t *testing.T) {
+	r, err := NewHTTPSourceResolver("", "proxy.internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var curNano atomic.Int64
+	baseTime := time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC)
+	curNano.Store(baseTime.UnixNano())
+	r.now = func() time.Time { return time.Unix(0, curNano.Load()) }
+
+	var lookupCalls atomic.Int32
+	var failLookup atomic.Bool
+	r.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+		lookupCalls.Add(1)
+		if failLookup.Load() {
+			return nil, errors.New("dns failure")
+		}
+		return []netip.Addr{netip.MustParseAddr("192.0.2.1")}, nil
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest("GET", "/", nil)
+			req.RemoteAddr = "192.0.2.1:82"
+			req.Header.Set("X-Forwarded-For", "203.0.113.4")
+			if got := r.Resolve(req); got.Address != "203.0.113.4" || got.Kind != "trusted-proxy" {
+				t.Errorf("unexpected resolved source: %+v", got)
+			}
+		}()
+	}
+	wg.Wait()
+	if calls := lookupCalls.Load(); calls != 1 {
+		t.Fatalf("expected concurrent Resolve calls within TTL to coalesce to 1 lookup, got %d", calls)
+	}
+
+	// Advance past TTL and inject DNS failure: concurrent failures coalesce to 1 lookup and leave nil cache entry.
+	failLookup.Store(true)
+	lookupCalls.Store(0)
+	curNano.Store(baseTime.Add(r.cacheTTL + time.Millisecond).UnixNano())
+	var startedOnce sync.Once
+	started := make(chan struct{})
+	release := make(chan struct{})
+	r.lookup = func(ctx context.Context, netw, host string) ([]netip.Addr, error) {
+		lookupCalls.Add(1)
+		startedOnce.Do(func() { close(started) })
+		<-release
+		return nil, errors.New("dns failure")
+	}
+	var failWG sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		failWG.Add(1)
+		go func() {
+			defer failWG.Done()
+			req := httptest.NewRequest("GET", "/", nil)
+			req.RemoteAddr = "192.0.2.1:82"
+			req.Header.Set("X-Forwarded-For", "203.0.113.4")
+			if got := r.Resolve(req); got.Address != "192.0.2.1" || got.Kind != "direct" {
+				t.Errorf("expected fail-closed direct fallback on DNS error, got %+v", got)
+			}
+		}()
+	}
+	<-started
+	time.Sleep(15 * time.Millisecond)
+	close(release)
+	failWG.Wait()
+	if calls := lookupCalls.Load(); calls != 1 {
+		t.Fatalf("expected concurrent failing DNS lookups to coalesce into 1 flight, got %d", calls)
+	}
+	if r.dnsCache.Load() != nil {
+		t.Fatalf("expected failed DNS lookup to leave nil cache entry")
+	}
+
+	// Verify canceled request context returns immediately without waiting on blocked DNS lookup.
+	var slowStartOnce sync.Once
+	slowStart := make(chan struct{})
+	slowRelease := make(chan struct{})
+	r.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+		slowStartOnce.Do(func() { close(slowStart) })
+		<-slowRelease
+		return []netip.Addr{netip.MustParseAddr("192.0.2.1")}, nil
+	}
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	reqCanceled := httptest.NewRequest("GET", "/", nil).WithContext(cancelCtx)
+	reqCanceled.RemoteAddr = "192.0.2.1:82"
+	reqCanceled.Header.Set("X-Forwarded-For", "203.0.113.4")
+	go func() {
+		<-slowStart
+		cancel()
+	}()
+	doneCanceled := make(chan HTTPSource, 1)
+	go func() {
+		doneCanceled <- r.Resolve(reqCanceled)
+	}()
+	select {
+	case got := <-doneCanceled:
+		if got.Address != "192.0.2.1" || got.Kind != "direct" {
+			t.Fatalf("expected canceled caller to fall back fail-closed to direct, got %+v", got)
+		}
+	case <-time.After(2 * time.Second):
+		close(slowRelease)
+		t.Fatal("canceled Resolve blocked waiting for slow DNS lookup")
+	}
+	close(slowRelease)
 }
 
 func TestHTTPSourceMiddlewareAndPropagationIgnoreUnboundHeaders(t *testing.T) {
