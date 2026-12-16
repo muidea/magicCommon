@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -346,7 +347,8 @@ func (s *Manager) checkDependency(ctx context.Context, dep Dependency) (err *cd.
 		return cd.NewError(cd.ServiceUnavailable, "dependency request failed")
 	}
 	defer func() {
-		// Readiness depends on the status, not closing the unused response body.
+		// Drain small health payloads so keep-alive connections can be reused without leaking sockets.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 	}()
 	if resp.StatusCode != http.StatusOK {
