@@ -32,10 +32,10 @@ magicCommon 的 EventHub 已经采用 `/` 分层 Topic、`+` 和 `#` 通配，�
 
 源码基线：Common `bb440bfe9c`、Base `2ea38c7cab`、Runner `7356d69056`、ModulesRepo `3232a17d7f`。以下表格保留改造前的核查事实，不描述当前实现。当前源码、依赖和测试证据见原实施记录（历史临时归档）。
 
-- [Hub](~/codespace/magicCommon/event/hub.go)：`MatchValue`、订阅控制面、`findMatchingObservers`、`simpleObserver.Notify`、Destination、缓存与 Lane；
-- [Event](~/codespace/magicCommon/event/event.go)：`baseEvent.Match` 直接调用 `MatchValue`；
-- [Hub 测试](~/codespace/magicCommon/event/hub_test.go)：包括 `/123/#/+/1212/#` 等扩展语法与空层相关预期；
-- [Event 测试](~/codespace/magicCommon/event/event_test.go)、[订阅竞争测试](~/codespace/magicCommon/event/subscription_test.go)、[事件使用说明](~/codespace/magicCommon/event/README.md)。
+- [Hub](../event/hub.go)：`MatchValue`、订阅控制面、`findMatchingObservers`、`simpleObserver.Notify`、Destination、缓存与 Lane；
+- [Event](../event/event.go)：`baseEvent.Match` 直接调用 `MatchValue`；
+- [Hub 测试](../event/hub_test.go)：包括 `/123/#/+/1212/#` 等扩展语法与空层相关预期；
+- [Event 测试](../event/event_test.go)、[订阅竞争测试](../event/subscription_test.go)、[事件使用说明](../event/README.md)。
 
 | 差异 ID | 场景 | MQTT 标准预期 | magicCommon 基线行为 | 实施要求 |
 |---|---|---|---|---|
@@ -58,13 +58,13 @@ Common 拥有进程内匹配、准入、通知及排空事实；业务是否重�
 
 | 位置／owner | 基线用途与已确认风险 | 本批必须完成的产物和验证 |
 |---|---|---|
-| [Runner 中间件](~/codespace/magicRunner/internal/modules/kernel/runner/service/service.go)、[Base 常量](~/codespace/magicBase/pkg/common/const.go) | 中间件以 `UpdateEventMask`／`DeleteEventMask`／`QueryEventMask` 判断是否填充动态 ID；新 matcher 会使三项全部返回 false，代理路径将保留 `:id` | Runner 在注册 query/update/delete 路由时绑定明确的动态参数处理，不再通过 `event.MatchValue` 分类；filter/insert/count 不注入该参数。Base 删除本工作区无剩余消费者的八个 `*EventMask` 常量，不另导出 REST matcher。经 Engine 正式代理核对上游收到真实 ID、HTTP 方法及查询串，覆盖详情、更新、删除和非动态路由 |
-| [Engine 代理](~/codespace/magicEngine/http/proxy.go) | 消费动态参数头以替换目标 URL；其自身不使用 EventHub matcher | 原代理合同不变，复跑代理替换测试，并由 Runner 正式链路验证；不把 MQTT 校验加到 HTTP 路由 |
-| [Base 计数器](~/codespace/magicBase/internal/modules/blocks/totalizator/biz/totalizator.go)、[公开 DTO](~/codespace/magicBase/pkg/common/totalizer.go) | `fetchTotalizator` 用注册的 Trigger 匹配通知 Trigger；只改 bool matcher 会把非法注册退化成“未登记” | 注册 Trigger 明确为普通 MQTT Filter，通知 Trigger 为 Topic Name；登记／定义解码、运行目录构造及重启加载在写入／发布目录前校验，通知在计数写入前校验；使用 Common 唯一 matcher；全局声明补建所有匹配且缺失的 Filter／owner／租户身份，已有局部匹配也不能跳过其他缺失的全局声明；已有局部身份的周期集合保持不变，不能通过重复克隆恢复局部已撤销的周期，增加周期必须显式重新登记。撤销按精确注册键执行，不能被新增合法性校验阻断清理。覆盖登记、通知、重复登记、局部子集／部分周期撤销后继续计数、显式重新登记恢复、全局撤销、重启加载及超限反例；不自动转换旧持久数据 |
-| [Runner Portal](~/codespace/magicRunner/internal/modules/kernel/portal/biz/profile.go)、[计数生产者](~/codespace/magicRunner/internal/modules/kernel/portal/biz/biz.go) | 已将 `:id` 替换为完整 actorKey，再做精确计数键比较；不需要通配 | Profile 改为与生产端生成的精确键比较，不继续借用 Topic matcher；核对账号身份键、反馈／消息计数、租户及应用隔离 |
-| [共享 Base Biz](~/codespace/magicModulesRepo/modules/base/biz/biz.go)、[Base 本仓 Biz](~/codespace/magicBase/internal/modules/base/biz/base.go)、[cron](~/codespace/magicModulesRepo/initiators/cron/cron.go) | 包装 Post／广播；共享 Base 的广播 Destination 为 `/#` | 包装层提供返回准入错误的 `PostEventChecked`；必须获知准入结果的调用方检查返回值，其余通知沿 Post 的日志入口；cron 失败可观测，不自动重发、不把准入当完成。证明广播、启动／停止、排空保持；审查全部 Post 调用并记录选择 |
-| [Base timer](~/codespace/magicBase/internal/initiators/timer/timer.go) | 定时窗口以异步通知发布 | 与 cron 一样检查准入；拒绝时记录并保留最近一次接纳时间，串行保护窗口，不自动重放业务 |
-| [CAS Biz](~/codespace/magicCas/internal/modules/base/biz/biz.go)、[File Biz](~/codespace/magicFile/internal/modules/base/biz/base.go)、[Runner Biz](~/codespace/magicRunner/internal/modules/base/biz/base.go) | 各宿主封装事件发布，CAS 部分通知发生在持久提交之后 | 增加 `PostEventChecked`，已提交业务的通知继续沿 `Post` 日志入口，不把通知拒绝改成业务失败或重放 |
+| Runner 中间件（`magicRunner/internal/modules/kernel/runner/service/service.go`）、Base 常量（`magicBase/pkg/common/const.go`） | 中间件以 `UpdateEventMask`／`DeleteEventMask`／`QueryEventMask` 判断是否填充动态 ID；新 matcher 会使三项全部返回 false，代理路径将保留 `:id` | Runner 在注册 query/update/delete 路由时绑定明确的动态参数处理，不再通过 `event.MatchValue` 分类；filter/insert/count 不注入该参数。Base 删除本工作区无剩余消费者的八个 `*EventMask` 常量，不另导出 REST matcher。经 Engine 正式代理核对上游收到真实 ID、HTTP 方法及查询串，覆盖详情、更新、删除和非动态路由 |
+| Engine 代理（`magicEngine/http/proxy.go`） | 消费动态参数头以替换目标 URL；其自身不使用 EventHub matcher | 原代理合同不变，复跑代理替换测试，并由 Runner 正式链路验证；不把 MQTT 校验加到 HTTP 路由 |
+| Base 计数器（`magicBase/internal/modules/blocks/totalizator/biz/totalizator.go`）、公开 DTO（`magicBase/pkg/common/totalizer.go`） | `fetchTotalizator` 用注册的 Trigger 匹配通知 Trigger；只改 bool matcher 会把非法注册退化成“未登记” | 注册 Trigger 明确为普通 MQTT Filter，通知 Trigger 为 Topic Name；登记／定义解码、运行目录构造及重启加载在写入／发布目录前校验，通知在计数写入前校验；使用 Common 唯一 matcher；全局声明补建所有匹配且缺失的 Filter／owner／租户身份，已有局部匹配也不能跳过其他缺失的全局声明；已有局部身份的周期集合保持不变，不能通过重复克隆恢复局部已撤销的周期，增加周期必须显式重新登记。撤销按精确注册键执行，不能被新增合法性校验阻断清理。覆盖登记、通知、重复登记、局部子集／部分周期撤销后继续计数、显式重新登记恢复、全局撤销、重启加载及超限反例；不自动转换旧持久数据 |
+| Runner Portal（`magicRunner/internal/modules/kernel/portal/biz/profile.go`）、计数生产者（`magicRunner/internal/modules/kernel/portal/biz/biz.go`） | 已将 `:id` 替换为完整 actorKey，再做精确计数键比较；不需要通配 | Profile 改为与生产端生成的精确键比较，不继续借用 Topic matcher；核对账号身份键、反馈／消息计数、租户及应用隔离 |
+| 共享 Base Biz（`magicModulesRepo/modules/base/biz/biz.go`）、Base 本仓 Biz（`magicBase/internal/modules/base/biz/base.go`）、cron（`magicModulesRepo/initiators/cron/cron.go`） | 包装 Post／广播；共享 Base 的广播 Destination 为 `/#` | 包装层提供返回准入错误的 `PostEventChecked`；必须获知准入结果的调用方检查返回值，其余通知沿 Post 的日志入口；cron 失败可观测，不自动重发、不把准入当完成。证明广播、启动／停止、排空保持；审查全部 Post 调用并记录选择 |
+| Base timer（`magicBase/internal/initiators/timer/timer.go`） | 定时窗口以异步通知发布 | 与 cron 一样检查准入；拒绝时记录并保留最近一次接纳时间，串行保护窗口，不自动重放业务 |
+| CAS Biz（`magicCas/internal/modules/base/biz/biz.go`）、File Biz（`magicFile/internal/modules/base/biz/base.go`）、Runner Biz（`magicRunner/internal/modules/base/biz/base.go`） | 各宿主封装事件发布，CAS 部分通知发生在持久提交之后 | 增加 `PostEventChecked`，已提交业务的通知继续沿 `Post` 日志入口，不把通知拒绝改成业务失败或重放 |
 | Base／CAS／File／Runner 等真实宿主及 Hub 替身 | 消费 Hub 接口、精确事件 ID 和带 MatchID 的 Observer | 适配新增方法、冻结事件声明及替身；保留当前 `:id` 字面量事件，只有已证依赖参数通配的订阅才改为 `+`。构建默认 vendor 消费者并验证公开入口、必需订阅失败和退出排空 |
 
 本轮已再次全工作区检索 `MatchValue`、`Event.Match`、Hub／SimpleObserver 实现、订阅表达式、Post 包装及生成的解释器符号合同；包含 README、配置、样例和测试，排除 vendor 后列出 owner，再通过同步脚本更新 vendor。扫描结果及表达式对应清单见实施记录；表中是本工作区确认的消费链，不覆盖未知的外部调用方。发现额外消费者须补入工作包并重新评审其影响，不能当作实施后的零散修补。
@@ -147,7 +147,7 @@ type Hub interface {
 
 ### MC-CHG-01：拆出独立 matcher（P0）
 
-**已新增** `~/codespace/magicCommon/event/topic.go`（或包内等价文件），集中维护 Topic Name 校验、Topic Filter 解析和匹配。实现建议为分段编译：`Literal` / `SingleWildcard` / `MultiWildcard`；预编译时拒绝不合法 Filter；匹配只接受已校验的 Topic Name。
+**已新增** `event/topic.go`（或包内等价文件），集中维护 Topic Name 校验、Topic Filter 解析和匹配。实现建议为分段编译：`Literal` / `SingleWildcard` / `MultiWildcard`；预编译时拒绝不合法 Filter；匹配只接受已校验的 Topic Name。
 
 匹配伪代码：
 
@@ -172,8 +172,8 @@ matches(compiled, topic):
 
 ### MC-CHG-02：规范化 Event.Match / Hub 派发（P0）
 
-- [Event](~/codespace/magicCommon/event/event.go)：`baseEvent.Match` 改为唯一 matcher；保留 Source、Destination、Header、Context 与 Data 不变。
-- [Hub](~/codespace/magicCommon/event/hub.go)：`findMatchingObservers` 使用预编译 Filter；注册表、Filter 和缓存在同一订阅读写事务边界内更新，不另建独立漂移的 generation。Observer 结果集按稳定 `ID()` 去重。
+- [Event](../event/event.go)：`baseEvent.Match` 改为唯一 matcher；保留 Source、Destination、Header、Context 与 Data 不变。
+- [Hub](../event/hub.go)：`findMatchingObservers` 使用预编译 Filter；注册表、Filter 和缓存在同一订阅读写事务边界内更新，不另建独立漂移的 generation。Observer 结果集按稳定 `ID()` 去重。
 - 修改订阅时更新/失效匹配缓存，杜绝“取消订阅已确认，但旧缓存继续命中”；保留既有控制面同步语义。
 - 派发遵循单向 `Filter -> Event.ID()`，不把 Event Topic 当成 Filter。
 
@@ -188,7 +188,7 @@ matches(compiled, topic):
 
 ### MC-CHG-03：Destination 匹配与 Topic 匹配拆分（P0）
 
-改造前 [Hub](~/codespace/magicCommon/event/hub.go) 的 `matchDestination(destination, matchID)` 使用 `MatchValue(destination, matchID) || MatchValue(matchID, destination)`。如果 `MatchValue` 标准化却仍用于这里，会无意改变**非 Topic** 的目标寻址规则。
+改造前 [Hub](../event/hub.go) 的 `matchDestination(destination, matchID)` 使用 `MatchValue(destination, matchID) || MatchValue(matchID, destination)`。如果 `MatchValue` 标准化却仍用于这里，会无意改变**非 Topic** 的目标寻址规则。
 
 **固定决策**：将基线 `MatchValue` 的现有地址模式算法原样移入私有 `matchAddressPattern`，`matchDestination(d, m)` 固定为 `matchAddressPattern(d, m) || matchAddressPattern(m, d)`。此算法只有 Destination 消费，不导出、不供 Topic／HTTP／计数复用；不新增开关或过渡模式。本次不修订它的空层、零层及中间 `#` 行为，不对地址套用 Topic 的长度、UTF-8、NUL、`$` 或通配校验。
 
@@ -221,7 +221,7 @@ MatchID 解析规则保持：显式非空 `MatchID()` 优先，否则回退到 `
 
 ### MC-CHG-05：文档、迁移与发布（P1）
 
-- 同步[事件使用说明](~/codespace/magicCommon/event/README.md)、公共 API 注释、[Event 测试](~/codespace/magicCommon/event/event_test.go)、[Hub 测试](~/codespace/magicCommon/event/hub_test.go)、[订阅测试](~/codespace/magicCommon/event/subscription_test.go)、发行说明；全面搜索源码中 `:id`、中间 `#`、空层预期和 `MatchValue` 用法。
+- 同步[事件使用说明](../event/README.md)、公共 API 注释、[Event 测试](../event/event_test.go)、[Hub 测试](../event/hub_test.go)、[订阅测试](../event/subscription_test.go)、发行说明；全面搜索源码中 `:id`、中间 `#`、空层预期和 `MatchValue` 用法。
 - 删除与 MQTT 规则冲突的“成功匹配”测试，替换为“非法 Filter 拒绝”测试；保持原用例作为破坏性变更记录。
 - 原地址用例转入 Destination 私有匹配测试继续保护寻址，不能直接删除历史反例。跨仓处理完成前不得发布为“Topic 标准化已交付”；实际行为变化时再同步使用说明，设计文档不能提前改写当前能力声明。
 
@@ -290,7 +290,7 @@ go vet ./...
 
 其中 `go test ./...` 若依赖数据库或外部环境，必须在报告中标记环境限制，不能把未运行项写作通过。
 
-Common 通过后，先按工作树／暂存区保护规则，从 `~/codespace` 执行 `~/codespace/upgrade_vendor.sh magicEngine magicOrm magicBase magicCas magicModulesRepo magicFile magicRunner`；审查全部生成差异，再以默认 vendor 模式构建和验证这些消费者，按实际新增依赖调整目标。随后完成 Runner 正式代理和 Base 计数公开入口验证。本轮已保护工作树和暂存区、执行两轮上述同步并审查生成差异；实际命令和默认 vendor 终验见实施记录。源码验证不包含镜像构建或部署。
+Common 通过后，先按工作树／暂存区保护规则，从 `<workspace-root>` 执行 `<workspace-root>/upgrade_vendor.sh magicEngine magicOrm magicBase magicCas magicModulesRepo magicFile magicRunner`；审查全部生成差异，再以默认 vendor 模式构建和验证这些消费者，按实际新增依赖调整目标。随后完成 Runner 正式代理和 Base 计数公开入口验证。本轮已保护工作树和暂存区、执行两轮上述同步并审查生成差异；实际命令和默认 vendor 终验见实施记录。源码验证不包含镜像构建或部署。
 
 ## 7. 成套切换及历史定义处置
 

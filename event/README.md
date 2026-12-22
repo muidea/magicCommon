@@ -131,7 +131,7 @@ Hub 预编译订阅 Filter，按 `Event.ID()` 匹配，不调用外部可覆写�
 
 SimpleObserver 只选择一个 handler：精确字面量优先；再逐层按字面量、`+`、`#` 排序；共同层相同则更长的 Filter 优先；仍相同按原 Filter 字节升序。注册顺序不影响选择。退订只删除指定 Filter，全部撤销后不再命中；在途通知仍按原生命周期完成。
 
-Destination 使用独立私有地址 matcher 的双向匹配，保留原寻址规则，不能宣称它符合 MQTT。`Source`、`MatchID` 和 `LaneKey` 也不是 Topic Filter。配套设计与切换规则见[Topic 标准化设计](~/codespace/magicCommon/docs/magicCommon_mqtt_topic_alignment_design.md)。
+Destination 使用独立私有地址 matcher 的双向匹配，保留原寻址规则，不能宣称它符合 MQTT。`Source`、`MatchID` 和 `LaneKey` 也不是 Topic Filter。配套设计与切换规则见[Topic 标准化设计](../docs/magicCommon_mqtt_topic_alignment_design.md)。
 
 ### hubImpl 实现
 

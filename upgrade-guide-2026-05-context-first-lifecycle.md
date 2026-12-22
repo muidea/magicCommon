@@ -371,7 +371,7 @@ func (s *hubImpl) Terminate(ctx context.Context) {
 框架层：
 
 ```bash
-cd /home/rangh/codespace/magicCommon
+cd <magicCommon-root>
 go test ./event ./task ./framework/application ./framework/service ./framework/plugin/... -count=1
 ```
 

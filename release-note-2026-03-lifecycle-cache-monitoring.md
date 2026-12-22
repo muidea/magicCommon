@@ -112,7 +112,7 @@
 已验证：
 
 ```bash
-cd /home/rangh/codespace/magicCommon
+cd <magicCommon-root>
 GOCACHE=/tmp/magiccommon-gocache GOFLAGS=-mod=vendor go test ./... -count 1
 ```
 
