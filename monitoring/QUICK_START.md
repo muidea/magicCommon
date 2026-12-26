@@ -515,7 +515,7 @@ func getProductionConfig() core.MonitoringConfig {
 ### 获取帮助
 
 - 查看[设计文档](MONITORING_FRAMEWORK_DESIGN.md)了解详细架构
-- 查看[实现符合性报告](IMPLEMENTATION_COMPLIANCE_REPORT.md)了解测试结果
+- 查看[API 参考](API_REFERENCE.md)了解完整接口说明
 - 查看[测试示例](test/)学习更多用法
 - 提交[GitHub Issues](https://github.com/muidea/magicCommon/issues)报告问题
 

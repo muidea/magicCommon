@@ -1,9 +1,8 @@
 # magicCommon 通用监控框架
 
 [![Go Version](https://img.shields.io/badge/go-1.26+-blue.svg)](https://golang.org/)
-[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](../LICENSE)
 [![Test Status](https://img.shields.io/badge/tests-passing-brightgreen.svg)](test/)
-[![Production Ready](https://img.shields.io/badge/production-ready-success.svg)](IMPLEMENTATION_COMPLIANCE_REPORT.md)
 
 一个高性能、可扩展的通用监控框架，用于收集、管理和导出应用程序指标。支持Prometheus和JSON格式导出，提供完整的生命周期管理和线程安全保证。
 
@@ -374,8 +373,9 @@ config.BufferSize = 1000    // 缓冲区大小1000
 ## 📚 文档
 
 - [设计文档](MONITORING_FRAMEWORK_DESIGN.md) - 详细架构设计和API说明
-- [验收要求](ACCEPTANCE_REQUIREMENTS.md) - 功能验收标准和测试要求
-- [实现符合性报告](IMPLEMENTATION_COMPLIANCE_REPORT.md) - 实现验证和测试结果
+- [快速开始](QUICK_START.md) - 快速接入与配置示例
+- [API 参考](API_REFERENCE.md) - 管理器、提供者与导出器接口说明
+- [最佳实践](BEST_PRACTICES.md) - 生产部署与性能调优指南
 - [测试示例](test/) - 完整的测试用例和示例代码
 
 ## 🤝 贡献
@@ -397,7 +397,7 @@ config.BufferSize = 1000    // 缓冲区大小1000
 
 ## 📄 许可证
 
-本项目采用MIT许可证。详见[LICENSE](LICENSE)文件。
+本项目采用MIT许可证。详见[LICENSE](../LICENSE)文件。
 
 ## 📞 支持
 
